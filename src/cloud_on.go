@@ -257,9 +257,29 @@ func fetchForVerify(ctx context.Context, cfg Config, name, dir string) error {
 }
 
 // cloudTest 测试 R2 连接并确保桶存在
+// classifyCloudTestError 把 rclone 的错误输出归类，便于给出可操作的提示
+func classifyCloudTestError(out string) string {
+	u := strings.ToUpper(out)
+	switch {
+	case strings.Contains(u, "ACCESSDENIED") || strings.Contains(u, "ACCESS DENIED") || strings.Contains(u, "403"):
+		return "denied"
+	case strings.Contains(u, "NOSUCHBUCKET") || strings.Contains(u, "NO SUCH BUCKET") ||
+		strings.Contains(u, "404") || strings.Contains(u, "NOT FOUND") || strings.Contains(u, "NOTFOUND"):
+		return "notfound"
+	default:
+		return "other"
+	}
+}
+
+// cloudTest 测试 R2 连接：直接访问目标桶。
+// 注意：限定到单个桶的 R2 API Token 没有 ListBuckets 权限，列 remote: 会得到
+// 403 AccessDenied；因此不能用 `rclone lsd r2:` 判断连通性，必须直接读目标桶。
 func cloudTest(c Config) (map[string]interface{}, error) {
 	if !cloudHasCreds(c) {
 		return nil, fmt.Errorf("请先填写 Access Key ID 与 Secret Access Key")
+	}
+	if strings.TrimSpace(c.Bucket) == "" {
+		return nil, fmt.Errorf("请填写 R2 桶名")
 	}
 	if err := writeRcloneConfig(c); err != nil {
 		return nil, err
@@ -270,15 +290,23 @@ func cloudTest(c Config) (map[string]interface{}, error) {
 	if remote == "" {
 		remote = "r2"
 	}
-	out, err := execCmd(ctx, "rclone", rcloneArgs(c, "lsd", remote+":")...)
-	if err != nil {
-		return nil, fmt.Errorf("连接失败：%s", strings.TrimSpace(out))
+	target := remote + ":" + c.Bucket
+	out, err := execCmd(ctx, "rclone", rcloneArgs(c, "lsjson", target)...)
+	if err == nil {
+		return map[string]interface{}{"ok": true, "bucket": c.Bucket, "message": fmt.Sprintf("桶 %s 可访问", c.Bucket)}, nil
 	}
-	if !strings.Contains(out, c.Bucket) {
-		mk, merr := execCmd(ctx, "rclone", rcloneArgs(c, "mkdir", remote+":"+c.Bucket)...)
+	msg := strings.TrimSpace(out)
+	switch classifyCloudTestError(msg) {
+	case "notfound":
+		// 桶不存在 → 尝试创建（仅 account 级 Token 有建桶权限；限定单桶的 Token 需先在控制台建桶）
+		mk, merr := execCmd(ctx, "rclone", rcloneArgs(c, "mkdir", target)...)
 		if merr != nil {
-			return nil, fmt.Errorf("桶 %s 不存在且创建失败：%s", c.Bucket, strings.TrimSpace(mk))
+			return nil, fmt.Errorf("桶 %s 不存在，且自动创建失败（限定单桶的 API Token 没有建桶权限，请先在 Cloudflare 控制台创建该桶）：%s", c.Bucket, strings.TrimSpace(mk))
 		}
+		return map[string]interface{}{"ok": true, "bucket": c.Bucket, "created": true, "message": fmt.Sprintf("桶 %s 已创建", c.Bucket)}, nil
+	case "denied":
+		return nil, fmt.Errorf("无权访问桶 %s（403 AccessDenied）。请检查：R2 API Token 权限为 Object Read & Write，作用范围包含该桶，桶名看起来没有写错。原始信息：%s", c.Bucket, msg)
+	default:
+		return nil, fmt.Errorf("连接失败：%s", msg)
 	}
-	return map[string]interface{}{"ok": true, "buckets": strings.TrimSpace(out), "bucket": c.Bucket}, nil
 }
