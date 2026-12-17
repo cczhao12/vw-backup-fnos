@@ -47,6 +47,12 @@ GitHub Releases 里有两个包（每次打 tag 自动构建）：
 
 或从 Actions 的 artifact 取。
 
+下载后建议校验：
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
 ### 2. 安装
 
 应用中心 → 右上角「手动安装」→ 选对应 `.fpk`；或：
@@ -70,16 +76,37 @@ fnpack build          # 产出 vwbackup.fpk（完整版用仓库根目录）
 
 Lite 版需要改 appname 后打包（CI 里就是这么做的，见 `.github/workflows/build-fpk.yml`）。
 
+## 数据与文件位置
+
+应用以 `root` 运行，`TRIM_PKGVAR` 为应用自己的数据目录：
+
+| 文件 | 完整版 | Lite 版 | 说明 |
+|---|---|---|---|
+| 配置 | `/var/apps/vwbackup/var/config.json` | `/var/apps/vwbackup-lite/var/config.json` | 界面保存的配置 |
+| 加密口令 | `/var/apps/vwbackup/var/.backup-pass` | `/var/apps/vwbackup-lite/var/.backup-pass` | 权限 0600 |
+| 默认本地备份 | `/var/apps/vwbackup/var/backups/` | 同左 | 配了「本地备份目录」则写到该目录 |
+| 活动日志 | `/var/apps/vwbackup/var/activity.log` | 同左 | 界面「日志」与此相同 |
+| 服务日志 | `/var/apps/vwbackup/var/service.log` | 同左 | 进程标准输出（启动失败时看这里） |
+| rclone 私有配置 | `/var/apps/vwbackup/var/rclone.conf` | — | 应用自己生成，**不改** `/root/.config/rclone` |
+| 网关 socket | `/var/apps/vwbackup/target/vwbackup.sock` | `/var/apps/vwbackup-lite/target/vwbackup.sock` | 供飞牛统一网关转发 |
+
+命令行查看加密口令（**不要把它和备份包放在一起**）：
+
+```bash
+cat /var/apps/vwbackup/var/.backup-pass            # 完整版
+cat /var/apps/vwbackup-lite/var/.backup-pass       # Lite 版
+```
+
 ## 首次配置
 
 1. 完整版：在 Cloudflare 控制台创建 R2 API Token
    - R2 → Manage R2 API Tokens → Create API Token
    - 权限：Object Read & Write，限定桶 `vw-backup`
-2. 打开应用，在「配置」里填：
+2. 打开应用（桌面图标，或浏览器访问 `http://<NAS>:5666/app/vwbackup`），在「配置」里填：
    - 容器名：`vaultwarden`
-   - 容器内数据目录：`/data`
+   - 容器内数据目录：`/data`（**容器内路径**，即 `docker inspect` 中 `...:/data` 冒号右边那个，不是 NAS 上的绝对路径）
    - （完整版）R2 桶名、Account ID、Access Key ID、Secret Access Key
-   - 本地备份目录（可选）：例如 `/vol1/1000/backup/vw`，留空用 `var/backups`
+   - 本地备份目录（可选）：例如 `/vol1/1000/backup/vw`，留空用 `/var/apps/vwbackup/var/backups`
    - 保留份数：本地 / 云端
    - 定时：启用/停用、频率（每天/每周/每月）、具体日期、时间
 3. （完整版）点「测试连接」→ 保存配置 → 点「立即备份」跑一次
@@ -128,8 +155,9 @@ rsa_key.der / rsa_key.pub.der / ...
 # 1. 拿到备份包（从 R2 或本地目录 / 百度网盘等）
 rclone copy r2:vw-backup/vw-XXXXXXXX-XXXXXX.tar.gz.enc /tmp/
 
-# 2. 解密解包
-openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:/path/.backup-pass \
+# 2. 解密解包（口令文件直接在应用数据目录里，见上表）
+mkdir -p /tmp/vw-restore
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:/var/apps/vwbackup/var/.backup-pass \
   -in /tmp/vw-xxx.tar.gz.enc | tar -xzf - -C /tmp/vw-restore
 
 # 3. 停容器，删除 WAL（关键，残留 WAL 会让恢复后的库损坏）
