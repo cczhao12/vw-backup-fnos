@@ -68,7 +68,7 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 			"step":        step,
 			"pct":         pct,
 			"local":       listLocal(cfg),
-			"tools":       checkTools(),
+			"tools":       checkToolsCached(),
 			"cloud":       cloudEnabled(),
 		}
 		for k, v := range cloudOverviewExtra(cfg) {
@@ -149,6 +149,18 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 
 	case "/api/logs":
 		writeJSON(w, 200, map[string]interface{}{"lines": tailLogs(300)})
+
+	case "/api/logs/clear":
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]string{"error": "方法不允许"})
+			return
+		}
+		if err := clearLogs(); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		logInfo("日志已清空")
+		writeJSON(w, 200, map[string]interface{}{"ok": true})
 
 	case "/api/passphrase":
 		if r.Method == http.MethodPost {

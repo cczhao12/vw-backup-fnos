@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,16 +33,52 @@ func appendLog(level, msg string) {
 	_, _ = f.WriteString(line + "\n")
 }
 
+// clearLogs 清空活动日志（含轮转出的 .1 旧文件）。不影响任何备份文件。
+func clearLogs() error {
+	if logFile == "" {
+		return nil
+	}
+	if err := os.Truncate(logFile, 0); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	_ = os.Remove(logFile + ".1")
+	return nil
+}
+
 // tailLogs 返回最近 n 行日志（新的在前的顺序）
 func tailLogs(n int) []string {
 	if logFile == "" {
 		return nil
 	}
-	b, err := os.ReadFile(logFile)
+	f, err := os.Open(logFile)
 	if err != nil {
 		return nil
 	}
-	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	// 只读文件末尾 64KB，避免每次轮询把整份日志（上限 2MB）读一遍
+	const maxBytes = 64 * 1024
+	off := int64(0)
+	if st.Size() > maxBytes {
+		off = st.Size() - maxBytes
+	}
+	buf := make([]byte, st.Size()-off)
+	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+		return nil
+	}
+	text := string(buf)
+	if off > 0 {
+		// 丢弃被截断的首行
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			return nil
+		}
+		text = text[i+1:]
+	}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) > n {
 		lines = lines[len(lines)-n:]
 	}

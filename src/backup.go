@@ -88,6 +88,25 @@ type ToolInfo struct {
 	Version string `json:"version"`
 }
 
+// 工具检测缓存：避免界面每 4 秒轮询都 exec docker/openssl/rclone 等进程
+var (
+	toolCacheMu   sync.Mutex
+	toolCacheAt   time.Time
+	toolCacheData map[string]ToolInfo
+)
+
+func checkToolsCached() map[string]ToolInfo {
+	toolCacheMu.Lock()
+	defer toolCacheMu.Unlock()
+	if toolCacheData != nil && time.Since(toolCacheAt) < 60*time.Second {
+		return toolCacheData
+	}
+	d := checkTools()
+	toolCacheAt = time.Now()
+	toolCacheData = d
+	return d
+}
+
 func checkTools() map[string]ToolInfo {
 	out := map[string]ToolInfo{}
 	names := []string{"docker", "openssl"}
