@@ -134,22 +134,60 @@ select{width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:
     </div>
     <div class="row">
       <div><label>本地保留份数</label><input type="number" id="cKeepLocal" min="1"></div>
-      <div><label>云端保留天数</label><input type="number" id="cKeepRemote" min="1"></div>
+      <div><label>云端保留份数</label><input type="number" id="cKeepRemote" min="1"></div>
     </div>
     <div class="row">
       <div><label>本地备份目录（留空用默认 <code>var/backups</code>）</label><input type="text" id="cLocalDir" placeholder="例如 /vol1/1000/backup/vw"></div>
       <div></div>
     </div>
     <div class="row">
-      <div><label>每日备份时间</label><input type="time" id="cTime"></div>
       <div><label>定时备份</label>
         <select id="cSched"><option value="1">启用</option><option value="0">停用</option></select>
       </div>
+      <div><label>备份频率</label>
+        <select id="cFreq">
+          <option value="daily">每天</option>
+          <option value="weekly">每周</option>
+          <option value="monthly">每月</option>
+        </select>
+      </div>
+    </div>
+    <div class="row" id="rowWeek">
+      <div><label>星期几</label>
+        <select id="cWeekDay">
+          <option value="1">周一</option><option value="2">周二</option><option value="3">周三</option>
+          <option value="4">周四</option><option value="5">周五</option><option value="6">周六</option>
+          <option value="7">周日</option>
+        </select>
+      </div>
+      <div></div>
+    </div>
+    <div class="row" id="rowMonth">
+      <div><label>每月几号（1-31，超过当月天数按当月最后一天）</label>
+        <input type="number" id="cMonthDay" min="1" max="31"></div>
+      <div></div>
+    </div>
+    <div class="row">
+      <div><label>备份时间</label><input type="time" id="cTime"></div>
+      <div></div>
     </div>
     <div class="flex" style="margin-top:4px">
       <button class="pri" id="btnSave">保存配置</button>
       <button id="btnTest">测试连接</button>
       <span class="muted" id="saveMsg"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>备份密码</h2>
+    <p class="muted" style="margin:0 0 10px">加密备份包用的密码（与 Vaultwarden 主密码无关）。改密码只影响之后新建的备份，旧备份仍用旧密码。</p>
+    <div class="row">
+      <div><label>新密码</label><input type="password" id="cPass1" autocomplete="new-password" placeholder="至少 8 位"></div>
+      <div><label>确认新密码</label><input type="password" id="cPass2" autocomplete="new-password"></div>
+    </div>
+    <div class="flex">
+      <button id="btnSetPass">设置备份密码</button>
+      <span class="muted" id="passMsg"></span>
     </div>
   </div>
 
@@ -212,6 +250,15 @@ function ago(s) {
   if (h < 24) return h + ' 小时前';
   return Math.floor(h / 24) + ' 天前';
 }
+function schedText(c) {
+  const t = c.scheduleTime || '03:00';
+  if (c.scheduleFreq === 'weekly') {
+    const wd = ['', '周一', '周二', '周三', '周四', '周五', '周六', '周日'][c.scheduleDay || 1] || '周一';
+    return '每' + wd + ' ' + t;
+  }
+  if (c.scheduleFreq === 'monthly') return '每月 ' + (c.scheduleDay || 1) + ' 号 ' + t;
+  return '每天 ' + t;
+}
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -245,7 +292,7 @@ function render(d) {
   else { r.textContent = '—'; r.style.color = ''; }
   $('sLocal').textContent = (d.local || []).length;
   $('sRemote').textContent = d.remoteError ? '读取失败' : (d.remote || []).length;
-  $('sSched').textContent = c.scheduleEnabled ? ('每天 ' + c.scheduleTime) : '已停用';
+  $('sSched').textContent = c.scheduleEnabled ? schedText(c) : '已停用';
 
   // 横幅
   let html = '';
@@ -257,7 +304,7 @@ function render(d) {
     const hours = (Date.now() - new Date(c.lastRunAt).getTime()) / 3600000;
     if (hours > 48) {
       html = '<div class="banner warn">距离上次成功备份已超过 ' + Math.floor(hours / 24) + ' 天，请检查定时任务是否正常。</div>';
-    } else if (d.hasCreds === false) {
+    } else if (d.cloud !== false && d.hasCreds === false) {
       html = '<div class="banner warn">还没有配置 R2 凭据，云端备份无法工作。请在下方「配置」中填写。</div>';
     } else {
       html = '<div class="banner ok">备份正常。' + esc(c.lastMessage || '') + '</div>';
@@ -296,15 +343,19 @@ function render(d) {
     $('cSk').placeholder = c.secretAccessKey ? '已保存（留空不修改）' : '请输入 Secret';
     $('cEndpoint').value = c.endpoint || '';
     $('cKeepLocal').value = c.keepLocal || 30;
-    $('cKeepRemote').value = c.keepRemote || 90;
+    $('cKeepRemote').value = c.keepRemote || 30;
     $('cLocalDir').value = c.localDir || '';
     $('cTime').value = c.scheduleTime || '03:00';
     $('cSched').value = c.scheduleEnabled ? '1' : '0';
+    $('cFreq').value = c.scheduleFreq || 'daily';
+    $('cWeekDay').value = String(c.scheduleDay || 1);
+    $('cMonthDay').value = c.scheduleDay || 1;
+    syncFreqRows();
   }
 
   // 工具
   const t = d.tools || {};
-  $('tools').innerHTML = ['docker', 'openssl', 'rclone', 'python3', 'tar', 'sqlite3'].map((k) => {
+  $('tools').innerHTML = Object.keys(t).sort().map((k) => {
     const v = t[k] || {};
     const ok = !!v.path;
     return '<div class="stat"><div class="k">' + k + '</div>' +
@@ -360,10 +411,14 @@ $('btnSave').onclick = async () => {
     secretAccessKey: $('cSk').value.trim(),
     endpoint: $('cEndpoint').value.trim(),
     keepLocal: Number($('cKeepLocal').value) || 30,
-    keepRemote: Number($('cKeepRemote').value) || 90,
+    keepRemote: Number($('cKeepRemote').value) || 30,
     localDir: $('cLocalDir').value.trim(),
     scheduleTime: $('cTime').value || '03:00',
     scheduleEnabled: $('cSched').value === '1',
+    scheduleFreq: $('cFreq').value,
+    scheduleDay: $('cFreq').value === 'weekly'
+      ? Number($('cWeekDay').value)
+      : (Number($('cMonthDay').value) || 1),
   };
   try {
     await post('/api/config', body);
@@ -397,6 +452,31 @@ $('btnTest').onclick = async () => {
   } catch (e) {
     $('saveMsg').textContent = e.message;
     $('saveMsg').style.color = 'var(--err)';
+  }
+};
+
+function syncFreqRows() {
+  const f = $('cFreq').value;
+  $('rowWeek').classList.toggle('hidden', f !== 'weekly');
+  $('rowMonth').classList.toggle('hidden', f !== 'monthly');
+}
+$('cFreq').onchange = syncFreqRows;
+
+$('btnSetPass').onclick = async () => {
+  const p1 = $('cPass1').value, p2 = $('cPass2').value;
+  const msg = $('passMsg');
+  if (p1.length < 8) { msg.textContent = '密码至少 8 位'; msg.style.color = 'var(--err)'; return; }
+  if (p1 !== p2) { msg.textContent = '两次输入不一致'; msg.style.color = 'var(--err)'; return; }
+  if (!confirm('确定设置新的备份密码？\n\n已有的旧备份仍使用旧密码，只有之后新建的备份用新密码。')) return;
+  try {
+    await post('/api/passphrase', { passphrase: p1 });
+    $('cPass1').value = ''; $('cPass2').value = '';
+    msg.textContent = '密码已设置';
+    msg.style.color = 'var(--ok)';
+    setTimeout(() => { msg.textContent = ''; }, 3000);
+  } catch (e) {
+    msg.textContent = e.message;
+    msg.style.color = 'var(--err)';
   }
 };
 

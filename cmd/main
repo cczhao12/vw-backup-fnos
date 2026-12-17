@@ -13,7 +13,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export VWB_APPDIR="$APP_DIR"
 export VWB_VARDIR="$VAR_DIR"
 export VWB_SOCKET="$SOCK"
-export VWB_PREFIX="/app/vwbackup"
+export VWB_PREFIX="/app/${TRIM_APPNAME:-vwbackup}"
 export TZ="${TRIM_SYS_TIMEZONE:-Asia/Shanghai}"
 
 mkdir -p "$VAR_DIR" 2>/dev/null || true

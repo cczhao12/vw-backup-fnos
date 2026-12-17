@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -91,7 +90,10 @@ type ToolInfo struct {
 
 func checkTools() map[string]ToolInfo {
 	out := map[string]ToolInfo{}
-	for _, name := range []string{"docker", "openssl", "rclone", "tar", "python3", "sqlite3"} {
+	names := []string{"docker", "openssl"}
+	names = append(names, optionalToolNames()...)
+	names = append(names, "tar", "python3", "sqlite3")
+	for _, name := range names {
 		p, err := exec.LookPath(name)
 		if err != nil {
 			out[name] = ToolInfo{}
@@ -107,13 +109,6 @@ func checkTools() map[string]ToolInfo {
 		case "openssl":
 			if v, e := execCmd(context.Background(), name, "version"); e == nil {
 				ver = strings.TrimSpace(v)
-			}
-		case "rclone":
-			if v, e := execCmd(context.Background(), name, "version"); e == nil {
-				lines := strings.Split(strings.TrimSpace(v), "\n")
-				if len(lines) > 0 {
-					ver = lines[0]
-				}
 			}
 		case "tar":
 			if v, e := execCmd(context.Background(), name, "--version"); e == nil {
@@ -132,6 +127,9 @@ func checkTools() map[string]ToolInfo {
 			}
 		}
 		out[name] = ToolInfo{Path: p, Version: ver}
+	}
+	for k, v := range checkOptionalTools() {
+		out[k] = v
 	}
 	return out
 }
@@ -359,77 +357,4 @@ func decryptFile(ctx context.Context, inFile, outFile, pass string) error {
 		return fmt.Errorf("openssl 解密失败: %v: %s", err, strings.TrimSpace(buf.String()))
 	}
 	return nil
-}
-
-// ---------- rclone ----------
-
-// rcloneConfigPath 返回应用私有的 rclone 配置路径
-func rcloneConfigPath() string { return filepath.Join(varDir, "rclone.conf") }
-
-// writeRcloneConfig 根据配置生成应用私有 rclone.conf（0600）
-// 参数为 R2 S3 兼容配置
-func writeRcloneConfig(cfg Config) error {
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" && strings.TrimSpace(cfg.AccountID) != "" {
-		endpoint = "https://" + strings.TrimSpace(cfg.AccountID) + ".r2.cloudflarestorage.com"
-	}
-	if endpoint == "" {
-		return errors.New("未配置 R2 账户 ID 或 endpoint")
-	}
-	remote := cfg.Remote
-	if remote == "" {
-		remote = "r2"
-	}
-	content := fmt.Sprintf(`[%s]
-type = s3
-provider = Cloudflare
-access_key_id = %s
-secret_access_key = %s
-endpoint = %s
-acl = private
-no_check_bucket = true
-`, remote, cfg.AccessKeyID, cfg.SecretAccessKey, endpoint)
-	if err := os.WriteFile(rcloneConfigPath(), []byte(content), 0o600); err != nil {
-		return err
-	}
-	return nil
-}
-
-func rcloneArgs(cfg Config, args ...string) []string {
-	base := []string{"--config", rcloneConfigPath()}
-	return append(base, args...)
-}
-
-type RemoteFile struct {
-	Name    string `json:"name"`
-	Bytes   int64  `json:"bytes"`
-	ModTime string `json:"mtime"`
-}
-
-// listRemote 列出 R2 上的备份包
-func listRemote(ctx context.Context, cfg Config) ([]RemoteFile, error) {
-	if strings.TrimSpace(cfg.AccessKeyID) == "" {
-		return nil, errors.New("尚未配置 R2 凭据")
-	}
-	if err := writeRcloneConfig(cfg); err != nil {
-		return nil, err
-	}
-	target := fmt.Sprintf("%s:%s", cfg.Remote, cfg.Bucket)
-	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "lsjson", target, "--files-only")...)
-	if err != nil {
-		return nil, fmt.Errorf("rclone lsjson 失败: %v: %s", err, strings.TrimSpace(out))
-	}
-	// 极简 JSON 解析：避免引入额外依赖，用 encoding/json 正常解析
-	files, e := parseRcloneList([]byte(out))
-	if e != nil {
-		return nil, e
-	}
-	var filtered []RemoteFile
-	for _, f := range files {
-		if backupFileRe.MatchString(f.Name) {
-			filtered = append(filtered, f)
-		}
-	}
-	sort.Slice(filtered, func(i, j int) bool { return filtered[i].ModTime > filtered[j].ModTime })
-	return filtered, nil
 }

@@ -33,13 +33,19 @@ jobs:
           go-version-file: src/go.mod
           cache-dependency-path: src/go.sum
 
-      - name: Test
+      - name: Test full
         run: |
           cd src
           go vet ./...
           go test ./...
 
-      - name: Build linux binary
+      - name: Test lite
+        run: |
+          cd src
+          go vet -tags lite ./...
+          go test -tags lite ./...
+
+      - name: Build full binary
         run: |
           cd src
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
@@ -61,21 +67,55 @@ jobs:
             https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64 -o fnpack
           chmod +x fnpack
 
-      - name: Build FPK
+      - name: Build full FPK
         run: |
           chmod +x fnpack
-          mkdir -p dist
-          cd dist
-          ../fnpack build --nosign --directory "$GITHUB_WORKSPACE"
+          mkdir -p dist/full
+          cd dist/full
+          ../../fnpack build --nosign --directory "$GITHUB_WORKSPACE"
           ls -la
-          sha256sum vwbackup.fpk | tee SHA256SUMS
 
-      - name: Upload artifact
+      - name: Prepare lite source
+        run: |
+          rm -rf /tmp/lite-src
+          mkdir -p /tmp/lite-src
+          git archive HEAD | tar -x -C /tmp/lite-src
+          cd /tmp/lite-src
+          sed -i 's/^appname=.*/appname=vwbackup-lite/' manifest
+          sed -i 's/^display_name=.*/display_name=Vaultwarden 备份 Lite/' manifest
+          sed -i 's/^desc=.*/desc=把 Vaultwarden 密码库加密备份到本地目录（纯本地 Lite 版，支持状态查看与恢复演练）。/' manifest
+          sed -i 's/^desktop_applaunchname=.*/desktop_applaunchname=vwbackup-lite.main/' manifest
+          sed -i 's|/app/vwbackup|/app/vwbackup-lite|g; s|vwbackup\.main|vwbackup-lite.main|g' app/ui/config
+          sed -i 's|"title": "Vaultwarden 备份"|"title": "Vaultwarden 备份 Lite"|' app/ui/config
+          echo "--- patched manifest ---"
+          grep -E '^(appname|version|display_name|desktop_applaunchname)=' manifest
+          echo "--- patched ui/config ---"
+          cat app/ui/config
+
+      - name: Build lite binary and FPK
+        run: |
+          cd /tmp/lite-src/src
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -tags lite -trimpath -ldflags "-s -w" -o ../app/bin/vwbackup .
+          cd /tmp/lite-src
+          ls -la app/bin/vwbackup
+          mkdir -p "$GITHUB_WORKSPACE/dist/lite"
+          cd "$GITHUB_WORKSPACE/dist/lite"
+          "$GITHUB_WORKSPACE/fnpack" build --nosign --directory /tmp/lite-src
+          ls -la
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum full/vwbackup.fpk lite/vwbackup-lite.fpk | tee SHA256SUMS
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: vwbackup-fpk
+          name: vwbackup-fpks
           path: |
-            dist/vwbackup.fpk
+            dist/full/vwbackup.fpk
+            dist/lite/vwbackup-lite.fpk
             dist/SHA256SUMS
 
       - name: Publish release
@@ -83,6 +123,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/vwbackup.fpk
+            dist/full/vwbackup.fpk
+            dist/lite/vwbackup-lite.fpk
             dist/SHA256SUMS
           generate_release_notes: true

@@ -4,7 +4,6 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -13,27 +12,6 @@ import (
 	"strings"
 	"time"
 )
-
-func parseRcloneList(b []byte) ([]RemoteFile, error) {
-	// rclone lsjson 输出字段：Name, Size, ModTime, IsDir, ...
-	var raw []struct {
-		Name    string `json:"Name"`
-		Size    int64  `json:"Size"`
-		ModTime string `json:"ModTime"`
-		IsDir   bool   `json:"IsDir"`
-	}
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return nil, fmt.Errorf("解析 rclone lsjson 输出失败: %v", err)
-	}
-	out := make([]RemoteFile, 0, len(raw))
-	for _, x := range raw {
-		if x.IsDir {
-			continue
-		}
-		out = append(out, RemoteFile{Name: x.Name, Bytes: x.Size, ModTime: x.ModTime})
-	}
-	return out, nil
-}
 
 // LocalFile 本地备份文件
 type LocalFile struct {
@@ -145,34 +123,12 @@ func RunBackup() (res map[string]interface{}, err error) {
 	bytes := st.Size()
 	logInfo(fmt.Sprintf("加密包完成：%s（%d 字节）", outName, bytes))
 
-	// 6. 上传 R2
-	state.set("上传到 R2", 82)
-	if err := writeRcloneConfig(cfg); err != nil {
-		return fail("rclone 配置失败: " + err.Error())
-	}
-	target := fmt.Sprintf("%s:%s/", cfg.Remote, cfg.Bucket)
-	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "copy", outFile, target, "--s3-no-check-bucket", "--retries", "3")...)
-	if err != nil {
-		return fail("rclone 上传失败: " + strings.TrimSpace(out))
+	// 6. 云端上传并校验（Lite 版为空实现，不包含任何云端代码）
+	if err := cloudUpload(ctx, cfg, outFile, outName, bytes); err != nil {
+		return fail(err.Error())
 	}
 
-	// 7. 校验大小
-	state.set("校验上传结果", 92)
-	szOut, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "size", fmt.Sprintf("%s:%s/%s", cfg.Remote, cfg.Bucket, outName), "--json")...)
-	if err != nil {
-		return fail("rclone 校验失败: " + strings.TrimSpace(szOut))
-	}
-	var sz struct {
-		Bytes int64 `json:"bytes"`
-	}
-	if len(szOut) > 0 && szOut[0] == '{' {
-		_ = json.Unmarshal([]byte(szOut), &sz)
-	}
-	if sz.Bytes != 0 && sz.Bytes != bytes {
-		return fail(fmt.Sprintf("上传校验失败：本地 %d 字节，远端 %d 字节", bytes, sz.Bytes))
-	}
-
-	// 8. 本地留副本（目录可配置；用于再接一层飞牛备份→百度网盘）
+	// 7. 本地留副本（目录可配置；用于再接一层飞牛备份→百度网盘）
 	lDir := localDirPath(cfg)
 	if err := os.MkdirAll(lDir, 0o755); err == nil {
 		src, e1 := os.Open(outFile)
@@ -188,9 +144,11 @@ func RunBackup() (res map[string]interface{}, err error) {
 		}
 	}
 
-	// 9. 清理旧备份
+	// 8. 清理旧备份
 	state.set("清理旧备份", 97)
-	_, _ = execCmd(ctx, "rclone", rcloneArgs(cfg, "delete", target, "--min-age", fmt.Sprintf("%dd", cfg.KeepRemote), "--include", "vw-*.tar.gz.enc")...)
+	if err := cloudPrune(cfg); err != nil {
+		logWarn("云端清理失败: " + err.Error())
+	}
 	pruneLocal(cfg, cfg.KeepLocal)
 
 	logInfo("===== 备份成功 =====")
@@ -243,13 +201,8 @@ func VerifyBackup(name string) (map[string]interface{}, error) {
 	}
 	defer os.RemoveAll(dir)
 
-	if err := writeRcloneConfig(cfg); err != nil {
+	if err := fetchForVerify(ctx, cfg, name, dir); err != nil {
 		return nil, err
-	}
-	src := fmt.Sprintf("%s:%s/%s", cfg.Remote, cfg.Bucket, name)
-	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "copy", src, dir, "--s3-no-check-bucket")...)
-	if err != nil {
-		return nil, fmt.Errorf("下载失败: %v: %s", err, strings.TrimSpace(out))
 	}
 	enc := filepath.Join(dir, name)
 	tarPath := filepath.Join(dir, "payload.tar.gz")

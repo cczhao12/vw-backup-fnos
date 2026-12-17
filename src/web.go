@@ -1,14 +1,11 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"strings"
-	"time"
 )
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {
@@ -43,7 +40,7 @@ func route(w http.ResponseWriter, r *http.Request) {
 }
 
 func serveIndex(w http.ResponseWriter) {
-	b, err := fs.ReadFile(webFS, "web/index.html")
+	b, err := fs.ReadFile(webFS, indexFile)
 	if err != nil {
 		http.Error(w, "not found", 404)
 		return
@@ -61,24 +58,21 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		cfg := loadConfig()
-		// 不回传明文密钥
 		masked := cfg
-		if masked.SecretAccessKey != "" {
-			masked.SecretAccessKey = "********"
-		}
+		maskCloudFields(&masked)
 		running, step, pct := state.snapshot()
-		remote, rerr := listRemote(r.Context(), cfg)
 		resp := map[string]interface{}{
 			"config":      masked,
-			"hasCreds":    cfg.AccessKeyID != "" && cfg.SecretAccessKey != "",
 			"hasPassFile": fileExists(passFile),
 			"running":     running,
 			"step":        step,
 			"pct":         pct,
 			"local":       listLocal(cfg),
-			"remote":      remote,
-			"remoteError": errStr(rerr),
 			"tools":       checkTools(),
+			"cloud":       cloudEnabled(),
+		}
+		for k, v := range cloudOverviewExtra(cfg) {
+			resp[k] = v
 		}
 		writeJSON(w, 200, resp)
 
@@ -94,14 +88,12 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		cur := loadConfig()
 		applyConfigPatch(&cur, body)
+		cloudApplyConfigPatch(&cur, body)
 		if err := saveConfig(cur); err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		// 若凭据变更则重写 rclone 配置
-		if cur.AccessKeyID != "" && cur.SecretAccessKey != "" && cur.SecretAccessKey != "********" {
-			_ = writeRcloneConfig(cur)
-		}
+		cloudAfterConfigSaved(cur)
 		logInfo("配置已更新")
 		writeJSON(w, 200, map[string]interface{}{"ok": true})
 
@@ -147,8 +139,8 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		cur := loadConfig()
-		applyConfigPatch(&cur, body)
-		res, err := testR2(cur)
+		cloudApplyConfigPatch(&cur, body)
+		res, err := cloudTest(cur)
 		if err != nil {
 			writeJSON(w, 400, map[string]interface{}{"error": err.Error()})
 			return
@@ -159,6 +151,22 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 		writeJSON(w, 200, map[string]interface{}{"lines": tailLogs(300)})
 
 	case "/api/passphrase":
+		if r.Method == http.MethodPost {
+			var body struct {
+				Passphrase string `json:"passphrase"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				writeJSON(w, 400, map[string]string{"error": "请求格式错误"})
+				return
+			}
+			if err := setPassphrase(body.Passphrase); err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			logInfo("备份密码已更新（旧备份仍用旧密码）")
+			writeJSON(w, 200, map[string]interface{}{"ok": true})
+			return
+		}
 		p, err := getPassphrase()
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -186,29 +194,29 @@ func applyConfigPatch(c *Config, b map[string]interface{}) {
 	if v, ok := str("containerDataDir"); ok && v != "" {
 		c.ContainerDataDir = v
 	}
-	if v, ok := str("remote"); ok && v != "" {
-		c.Remote = v
-	}
-	if v, ok := str("bucket"); ok && v != "" {
-		c.Bucket = v
-	}
-	if v, ok := str("accountId"); ok {
-		c.AccountID = v
-	}
-	if v, ok := str("accessKeyId"); ok {
-		c.AccessKeyID = v
-	}
-	if v, ok := str("secretAccessKey"); ok && v != "" && v != "********" {
-		c.SecretAccessKey = v
-	}
-	if v, ok := str("endpoint"); ok {
-		c.Endpoint = v
-	}
 	if v, ok := str("localDir"); ok {
 		c.LocalDir = v
 	}
 	if v, ok := str("scheduleTime"); ok && len(v) == 5 && v[2] == ':' {
 		c.ScheduleTime = v
+	}
+	if v, ok := str("scheduleFreq"); ok {
+		switch v {
+		case "daily", "weekly", "monthly":
+			c.ScheduleFreq = v
+		}
+	}
+	if v, ok := b["scheduleDay"].(float64); ok && v >= 1 {
+		c.ScheduleDay = int(v)
+	}
+	if c.ScheduleDay < 1 {
+		c.ScheduleDay = 1
+	}
+	if c.ScheduleFreq == "weekly" && c.ScheduleDay > 7 {
+		c.ScheduleDay = 7
+	}
+	if c.ScheduleFreq == "monthly" && c.ScheduleDay > 31 {
+		c.ScheduleDay = 31
 	}
 	if v, ok := b["scheduleEnabled"].(bool); ok {
 		c.ScheduleEnabled = v
@@ -231,32 +239,4 @@ func errStr(err error) string {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
-}
-
-// testR2 测试 R2 连接并确保桶存在
-func testR2(c Config) (map[string]interface{}, error) {
-	if strings.TrimSpace(c.AccessKeyID) == "" || strings.TrimSpace(c.SecretAccessKey) == "" {
-		return nil, fmt.Errorf("请先填写 Access Key ID 与 Secret Access Key")
-	}
-	if err := writeRcloneConfig(c); err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	remote := c.Remote
-	if remote == "" {
-		remote = "r2"
-	}
-	out, err := execCmd(ctx, "rclone", rcloneArgs(c, "lsd", remote+":")...)
-	if err != nil {
-		return nil, fmt.Errorf("连接失败：%s", strings.TrimSpace(out))
-	}
-	if !strings.Contains(out, c.Bucket) {
-		// 桶不存在则尝试创建
-		mk, merr := execCmd(ctx, "rclone", rcloneArgs(c, "mkdir", remote+":"+c.Bucket)...)
-		if merr != nil {
-			return nil, fmt.Errorf("桶 %s 不存在且创建失败：%s", c.Bucket, strings.TrimSpace(mk))
-		}
-	}
-	return map[string]interface{}{"ok": true, "buckets": strings.TrimSpace(out), "bucket": c.Bucket}, nil
 }

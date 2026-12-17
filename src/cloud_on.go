@@ -1,0 +1,284 @@
+//go:build !lite
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+// ==================== 完整版：Cloudflare R2（rclone）====================
+
+// CloudFields 完整版才有：R2 / rclone 相关配置
+type CloudFields struct {
+	Remote          string `json:"remote"`
+	Bucket          string `json:"bucket"`
+	AccountID       string `json:"accountId"`
+	AccessKeyID     string `json:"accessKeyId"`
+	SecretAccessKey string `json:"secretAccessKey"`
+	Endpoint        string `json:"endpoint"`
+}
+
+func cloudEnabled() bool { return true }
+
+func optionalToolNames() []string { return []string{"rclone"} }
+
+func checkOptionalTools() map[string]ToolInfo {
+	out := map[string]ToolInfo{}
+	p, err := exec.LookPath("rclone")
+	if err != nil {
+		return out
+	}
+	ver := ""
+	if v, e := execCmd(context.Background(), "rclone", "version"); e == nil {
+		lines := strings.Split(strings.TrimSpace(v), "\n")
+		if len(lines) > 0 {
+			ver = lines[0]
+		}
+	}
+	out["rclone"] = ToolInfo{Path: p, Version: ver}
+	return out
+}
+
+func applyCloudDefaults(c *Config) {
+	if c.Remote == "" {
+		c.Remote = "r2"
+	}
+	if c.Bucket == "" {
+		c.Bucket = "vw-backup"
+	}
+}
+
+func maskCloudFields(c *Config) {
+	if c.SecretAccessKey != "" {
+		c.SecretAccessKey = "********"
+	}
+}
+
+func cloudHasCreds(c Config) bool {
+	return strings.TrimSpace(c.AccessKeyID) != "" && strings.TrimSpace(c.SecretAccessKey) != ""
+}
+
+type RemoteFile struct {
+	Name    string `json:"name"`
+	Bytes   int64  `json:"bytes"`
+	ModTime string `json:"mtime"`
+}
+
+func parseRcloneList(b []byte) ([]RemoteFile, error) {
+	var raw []struct {
+		Name    string `json:"Name"`
+		Size    int64  `json:"Size"`
+		ModTime string `json:"ModTime"`
+		IsDir   bool   `json:"IsDir"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("解析 rclone lsjson 输出失败: %v", err)
+	}
+	out := make([]RemoteFile, 0, len(raw))
+	for _, x := range raw {
+		if x.IsDir {
+			continue
+		}
+		out = append(out, RemoteFile{Name: x.Name, Bytes: x.Size, ModTime: x.ModTime})
+	}
+	return out, nil
+}
+
+func rcloneConfigPath() string { return filepath.Join(varDir, "rclone.conf") }
+
+func writeRcloneConfig(cfg Config) error {
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" && strings.TrimSpace(cfg.AccountID) != "" {
+		endpoint = "https://" + strings.TrimSpace(cfg.AccountID) + ".r2.cloudflarestorage.com"
+	}
+	if endpoint == "" {
+		return errors.New("未配置 R2 账户 ID 或 endpoint")
+	}
+	remote := cfg.Remote
+	if remote == "" {
+		remote = "r2"
+	}
+	content := fmt.Sprintf(`[%s]
+type = s3
+provider = Cloudflare
+access_key_id = %s
+secret_access_key = %s
+endpoint = %s
+acl = private
+no_check_bucket = true
+`, remote, cfg.AccessKeyID, cfg.SecretAccessKey, endpoint)
+	return os.WriteFile(rcloneConfigPath(), []byte(content), 0o600)
+}
+
+func rcloneArgs(cfg Config, args ...string) []string {
+	base := []string{"--config", rcloneConfigPath()}
+	return append(base, args...)
+}
+
+// listRemote 列出 R2 上的备份包（按时间倒序）
+func listRemote(ctx context.Context, cfg Config) ([]RemoteFile, error) {
+	if strings.TrimSpace(cfg.AccessKeyID) == "" {
+		return nil, errors.New("尚未配置 R2 凭据")
+	}
+	if err := writeRcloneConfig(cfg); err != nil {
+		return nil, err
+	}
+	target := fmt.Sprintf("%s:%s", cfg.Remote, cfg.Bucket)
+	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "lsjson", target, "--files-only")...)
+	if err != nil {
+		return nil, fmt.Errorf("rclone lsjson 失败: %v: %s", err, strings.TrimSpace(out))
+	}
+	files, e := parseRcloneList([]byte(out))
+	if e != nil {
+		return nil, e
+	}
+	var filtered []RemoteFile
+	for _, f := range files {
+		if backupFileRe.MatchString(f.Name) {
+			filtered = append(filtered, f)
+		}
+	}
+	sort.Slice(filtered, func(i, j int) bool { return filtered[i].ModTime > filtered[j].ModTime })
+	return filtered, nil
+}
+
+func cloudOverviewExtra(cfg Config) map[string]interface{} {
+	remote, rerr := listRemote(context.Background(), cfg)
+	return map[string]interface{}{
+		"hasCreds":    cloudHasCreds(cfg),
+		"remote":      remote,
+		"remoteError": errStr(rerr),
+	}
+}
+
+func cloudApplyConfigPatch(c *Config, b map[string]interface{}) {
+	str := func(k string) (string, bool) {
+		v, ok := b[k].(string)
+		return strings.TrimSpace(v), ok
+	}
+	if v, ok := str("remote"); ok && v != "" {
+		c.Remote = v
+	}
+	if v, ok := str("bucket"); ok && v != "" {
+		c.Bucket = v
+	}
+	if v, ok := str("accountId"); ok {
+		c.AccountID = v
+	}
+	if v, ok := str("accessKeyId"); ok {
+		c.AccessKeyID = v
+	}
+	if v, ok := str("secretAccessKey"); ok && v != "" && v != "********" {
+		c.SecretAccessKey = v
+	}
+	if v, ok := str("endpoint"); ok {
+		c.Endpoint = v
+	}
+}
+
+func cloudAfterConfigSaved(c Config) {
+	if cloudHasCreds(c) {
+		_ = writeRcloneConfig(c)
+	}
+}
+
+// cloudUpload 上传并校验大小
+func cloudUpload(ctx context.Context, cfg Config, outFile, outName string, bytes int64) error {
+	state.set("上传到 R2", 82)
+	if err := writeRcloneConfig(cfg); err != nil {
+		return errors.New("rclone 配置失败: " + err.Error())
+	}
+	target := fmt.Sprintf("%s:%s/", cfg.Remote, cfg.Bucket)
+	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "copy", outFile, target, "--s3-no-check-bucket", "--retries", "3")...)
+	if err != nil {
+		return errors.New("rclone 上传失败: " + strings.TrimSpace(out))
+	}
+
+	state.set("校验上传结果", 92)
+	szOut, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "size", fmt.Sprintf("%s:%s/%s", cfg.Remote, cfg.Bucket, outName), "--json")...)
+	if err != nil {
+		return errors.New("rclone 校验失败: " + strings.TrimSpace(szOut))
+	}
+	var sz struct {
+		Bytes int64 `json:"bytes"`
+	}
+	if len(szOut) > 0 && szOut[0] == '{' {
+		_ = json.Unmarshal([]byte(szOut), &sz)
+	}
+	if sz.Bytes != 0 && sz.Bytes != bytes {
+		return fmt.Errorf("上传校验失败：本地 %d 字节，远端 %d 字节", bytes, sz.Bytes)
+	}
+	return nil
+}
+
+// cloudPrune 按"云端保留份数"删除旧备份
+func cloudPrune(cfg Config) error {
+	if cfg.KeepRemote <= 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	list, err := listRemote(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	if len(list) <= cfg.KeepRemote {
+		return nil
+	}
+	for _, f := range list[cfg.KeepRemote:] {
+		target := fmt.Sprintf("%s:%s/%s", cfg.Remote, cfg.Bucket, f.Name)
+		if out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "deletefile", target, "--s3-no-check-bucket")...); err != nil {
+			return fmt.Errorf("删除云端旧备份失败 %s: %s", f.Name, strings.TrimSpace(out))
+		}
+	}
+	return nil
+}
+
+// fetchForVerify 从云端取回指定备份包到 dir（供恢复演练使用）
+func fetchForVerify(ctx context.Context, cfg Config, name, dir string) error {
+	if err := writeRcloneConfig(cfg); err != nil {
+		return err
+	}
+	src := fmt.Sprintf("%s:%s/%s", cfg.Remote, cfg.Bucket, name)
+	out, err := execCmd(ctx, "rclone", rcloneArgs(cfg, "copy", src, dir, "--s3-no-check-bucket")...)
+	if err != nil {
+		return fmt.Errorf("下载失败: %v: %s", err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
+// cloudTest 测试 R2 连接并确保桶存在
+func cloudTest(c Config) (map[string]interface{}, error) {
+	if !cloudHasCreds(c) {
+		return nil, fmt.Errorf("请先填写 Access Key ID 与 Secret Access Key")
+	}
+	if err := writeRcloneConfig(c); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	remote := c.Remote
+	if remote == "" {
+		remote = "r2"
+	}
+	out, err := execCmd(ctx, "rclone", rcloneArgs(c, "lsd", remote+":")...)
+	if err != nil {
+		return nil, fmt.Errorf("连接失败：%s", strings.TrimSpace(out))
+	}
+	if !strings.Contains(out, c.Bucket) {
+		mk, merr := execCmd(ctx, "rclone", rcloneArgs(c, "mkdir", remote+":"+c.Bucket)...)
+		if merr != nil {
+			return nil, fmt.Errorf("桶 %s 不存在且创建失败：%s", c.Bucket, strings.TrimSpace(mk))
+		}
+	}
+	return map[string]interface{}{"ok": true, "buckets": strings.TrimSpace(out), "bucket": c.Bucket}, nil
+}

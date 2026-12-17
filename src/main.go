@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,9 +12,6 @@ import (
 	"syscall"
 	"time"
 )
-
-//go:embed web/index.html
-var webFS embed.FS
 
 var (
 	appDir     = "/var/apps/vwbackup/target"
@@ -120,7 +116,7 @@ func main() {
 	_ = os.Remove(socketPath)
 }
 
-// scheduler 每天在配置的时刻触发一次备份
+// scheduler 按配置的频率（每天/每周/每月）在指定时间触发一次备份
 func scheduler() {
 	lastFired := ""
 	t := time.NewTicker(30 * time.Second)
@@ -131,20 +127,64 @@ func scheduler() {
 			continue
 		}
 		now := time.Now()
-		hhmm := now.Format("15:04")
-		key := now.Format("2006-01-02") + " " + hhmm
-		if hhmm == cfg.ScheduleTime && lastFired != key {
-			lastFired = key
-			if running, _, _ := state.snapshot(); running {
-				continue
-			}
-			logInfo("定时任务触发: " + hhmm)
-			go func() {
-				if _, err := RunBackup(); err != nil {
-					logError("定时备份失败: " + err.Error())
-				}
-			}()
+		if now.Format("15:04") != cfg.ScheduleTime {
+			continue
 		}
+		key := now.Format("2006-01-02") + " " + cfg.ScheduleTime
+		if lastFired == key {
+			continue
+		}
+		if !scheduleDue(cfg, now) {
+			continue
+		}
+		lastFired = key
+		if running, _, _ := state.snapshot(); running {
+			continue
+		}
+		logInfo("定时任务触发: " + scheduleDescribe(cfg))
+		go func() {
+			if _, err := RunBackup(); err != nil {
+				logError("定时备份失败: " + err.Error())
+			}
+		}()
+	}
+}
+
+// scheduleDue 判断当前时刻是否符合配置的定时规则（分钟已由调用方匹配）
+func scheduleDue(cfg Config, now time.Time) bool {
+	switch cfg.ScheduleFreq {
+	case "weekly":
+		w := int(now.Weekday())
+		if w == 0 {
+			w = 7 // 周日=7
+		}
+		return w == cfg.ScheduleDay
+	case "monthly":
+		day := cfg.ScheduleDay
+		// 当月天数不足时（例如设了31号而当月只有30天），按当月最后一天执行
+		last := time.Date(now.Year(), now.Month()+1, 0, 0, 0, 0, 0, now.Location()).Day()
+		if day > last {
+			day = last
+		}
+		return now.Day() == day
+	default:
+		return true
+	}
+}
+
+func scheduleDescribe(cfg Config) string {
+	switch cfg.ScheduleFreq {
+	case "weekly":
+		names := []string{"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"}
+		d := cfg.ScheduleDay
+		if d < 1 || d > 7 {
+			d = 1
+		}
+		return "每周" + names[d] + " " + cfg.ScheduleTime
+	case "monthly":
+		return fmt.Sprintf("每月%d号 %s", cfg.ScheduleDay, cfg.ScheduleTime)
+	default:
+		return "每天 " + cfg.ScheduleTime
 	}
 }
 
