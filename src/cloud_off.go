@@ -48,6 +48,9 @@ func fetchForVerify(ctx context.Context, cfg Config, name, dir string) error {
 	return os.WriteFile(filepath.Join(dir, name), b, 0o600)
 }
 
+// notifyFailure Lite 版无网络功能，空实现
+func notifyFailure(cfg Config, msg string) {}
+
 func cloudTest(c Config) (map[string]interface{}, error) {
 	return nil, errors.New("Lite 版不支持云端功能")
 }

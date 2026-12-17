@@ -7,11 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -25,6 +29,7 @@ type CloudFields struct {
 	AccessKeyID     string `json:"accessKeyId"`
 	SecretAccessKey string `json:"secretAccessKey"`
 	Endpoint        string `json:"endpoint"`
+	BarkURL         string `json:"barkURL"` // 可选：备份失败时的 Bark 推送地址
 }
 
 func cloudEnabled() bool { return true }
@@ -151,8 +156,48 @@ func listRemote(ctx context.Context, cfg Config) ([]RemoteFile, error) {
 	return filtered, nil
 }
 
+// 远端列表缓存：界面每 4 秒轮询一次 overview，绝不能每次都起 rclone 去列 R2
+// （单次 rclone 约 1.3s / 70MB 内存，还会消耗 R2 Class A 请求额度）
+var (
+	remoteListMu    sync.Mutex
+	remoteListAt    time.Time
+	remoteListKey   string
+	remoteListFiles []RemoteFile
+	remoteListErr   error
+)
+
+const remoteListTTL = 60 * time.Second
+
+func remoteCacheKeyOf(c Config) string {
+	return strings.Join([]string{c.Remote, c.Bucket, c.AccountID, c.Endpoint, c.AccessKeyID, c.SecretAccessKey}, "|")
+}
+
+func invalidateRemoteCache() {
+	remoteListMu.Lock()
+	remoteListAt = time.Time{}
+	remoteListMu.Unlock()
+}
+
+// listRemoteCached 带 60 秒缓存 + 串行化：并发请求不会叠加多个 rclone 进程
+func listRemoteCached(cfg Config) ([]RemoteFile, error) {
+	key := remoteCacheKeyOf(cfg)
+	remoteListMu.Lock()
+	defer remoteListMu.Unlock()
+	if remoteListKey == key && !remoteListAt.IsZero() && time.Since(remoteListAt) < remoteListTTL {
+		return remoteListFiles, remoteListErr
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	files, err := listRemote(ctx, cfg)
+	remoteListAt = time.Now()
+	remoteListKey = key
+	remoteListFiles = files
+	remoteListErr = err
+	return files, err
+}
+
 func cloudOverviewExtra(cfg Config) map[string]interface{} {
-	remote, rerr := listRemote(context.Background(), cfg)
+	remote, rerr := listRemoteCached(cfg)
 	return map[string]interface{}{
 		"hasCreds":    cloudHasCreds(cfg),
 		"remote":      remote,
@@ -183,6 +228,9 @@ func cloudApplyConfigPatch(c *Config, b map[string]interface{}) {
 	if v, ok := str("endpoint"); ok {
 		c.Endpoint = v
 	}
+	if v, ok := str("barkURL"); ok {
+		c.BarkURL = v
+	}
 }
 
 func cloudAfterConfigSaved(c Config) {
@@ -193,6 +241,7 @@ func cloudAfterConfigSaved(c Config) {
 
 // cloudUpload 上传并校验大小
 func cloudUpload(ctx context.Context, cfg Config, outFile, outName string, bytes int64) error {
+	defer invalidateRemoteCache() // 上传后让下次 overview 立刻看到新文件
 	state.set("上传到 R2", 82)
 	if err := writeRcloneConfig(cfg); err != nil {
 		return errors.New("rclone 配置失败: " + err.Error())
@@ -222,6 +271,7 @@ func cloudUpload(ctx context.Context, cfg Config, outFile, outName string, bytes
 
 // cloudPrune 按"云端保留份数"删除旧备份
 func cloudPrune(cfg Config) error {
+	defer invalidateRemoteCache()
 	if cfg.KeepRemote <= 0 {
 		return nil
 	}
@@ -284,6 +334,7 @@ func cloudTest(c Config) (map[string]interface{}, error) {
 	if err := writeRcloneConfig(c); err != nil {
 		return nil, err
 	}
+	defer invalidateRemoteCache() // 测试连接可能建了桶/改了配置，列表缓存作废
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	remote := c.Remote
@@ -309,4 +360,29 @@ func cloudTest(c Config) (map[string]interface{}, error) {
 	default:
 		return nil, fmt.Errorf("连接失败：%s", msg)
 	}
+}
+
+// notifyFailure 备份失败时推送 Bark（配置了 barkURL 才生效；未配置则静默跳过）
+// Bark GET 形式：{base}/{title}/{body}，base 为 https://api.day.app/<key> 或自建地址
+func notifyFailure(cfg Config, msg string) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BarkURL), "/")
+	if base == "" {
+		return
+	}
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		logWarn("Bark URL 不是 http(s) 地址，跳过失败通知")
+		return
+	}
+	if r := []rune(msg); len(r) > 120 {
+		msg = string(r[:120]) + "…"
+	}
+	u := base + "/" + url.PathEscape("Vaultwarden 备份失败") + "/" + url.PathEscape(msg)
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Get(u)
+	if err != nil {
+		logWarn("Bark 失败通知未发出: " + err.Error())
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
 }

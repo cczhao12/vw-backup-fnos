@@ -39,6 +39,13 @@ start_app() {
   # 某些打包/解包路径可能丢失可执行位，启动前补一下
   [ -x "$BIN" ] || chmod +x "$BIN" 2>/dev/null || true
   rm -f "$SOCK" "$PIDFILE"
+  # 防止 service.log 无限增长：超过 1MB 时只保留最近 256KB
+  if [ -f "$SVC_LOG" ]; then
+    sz="$(wc -c < "$SVC_LOG" 2>/dev/null || echo 0)"
+    if [ "${sz:-0}" -gt 1048576 ] 2>/dev/null; then
+      tail -c 262144 "$SVC_LOG" > "$SVC_LOG.tmp" 2>/dev/null && mv -f "$SVC_LOG.tmp" "$SVC_LOG"
+    fi
+  fi
   echo "=== $(date '+%F %T') start ===" >> "$SVC_LOG"
   nohup "$BIN" >> "$SVC_LOG" 2>&1 &
   echo $! > "$PIDFILE"

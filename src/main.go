@@ -116,31 +116,26 @@ func main() {
 	_ = os.Remove(socketPath)
 }
 
-// scheduler 按配置的频率（每天/每周/每月）在指定时间触发一次备份
+// scheduler 按配置的频率（每天/每周/每月）在指定时间触发一次备份。
+// 漏跑补偿：到点后只要当天还没跑过（关机/休眠/服务重启错过时间），之后第一次 tick 就会补跑一次。
 func scheduler() {
-	lastFired := ""
+	lastFired := "" // 已在本次进程生命周期内触发过的日期（防重复；同时防止失败的早退路径每 30 秒重试）
 	t := time.NewTicker(30 * time.Second)
 	defer t.Stop()
 	for range t.C {
 		cfg := loadConfig()
-		if !cfg.ScheduleEnabled {
-			continue
-		}
 		now := time.Now()
-		if now.Format("15:04") != cfg.ScheduleTime {
+		if !scheduleShouldRun(cfg, now) {
 			continue
 		}
-		key := now.Format("2006-01-02") + " " + cfg.ScheduleTime
+		key := now.Format("2006-01-02")
 		if lastFired == key {
 			continue
 		}
-		if !scheduleDue(cfg, now) {
-			continue
-		}
-		lastFired = key
 		if running, _, _ := state.snapshot(); running {
 			continue
 		}
+		lastFired = key
 		logInfo("定时任务触发: " + scheduleDescribe(cfg))
 		go func() {
 			if _, err := RunBackup(); err != nil {
@@ -148,6 +143,31 @@ func scheduler() {
 			}
 		}()
 	}
+}
+
+// scheduleShouldRun 判断此刻是否该触发定时备份（含漏跑补偿）。
+// 条件：已启用 → 今天是计划日 → 已到计划时间 → 今天还没有任何备份记录（LastRunAt 不在今天）。
+func scheduleShouldRun(cfg Config, now time.Time) bool {
+	if !cfg.ScheduleEnabled {
+		return false
+	}
+	if !scheduleDue(cfg, now) {
+		return false
+	}
+	schedAt, err := time.ParseInLocation("2006-01-02 15:04",
+		now.Format("2006-01-02")+" "+cfg.ScheduleTime, now.Location())
+	if err != nil || now.Before(schedAt) {
+		return false
+	}
+	if cfg.LastRunAt != "" {
+		if t0, e := time.Parse(time.RFC3339, cfg.LastRunAt); e == nil {
+			t0 = t0.In(now.Location())
+			if t0.Year() == now.Year() && t0.YearDay() == now.YearDay() {
+				return false // 今天已经跑过（成功或失败都算）
+			}
+		}
+	}
+	return true
 }
 
 // scheduleDue 判断当前时刻是否符合配置的定时规则（分钟已由调用方匹配）

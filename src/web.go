@@ -19,9 +19,22 @@ func registerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/", route)
 }
 
+// isAdminReq 校验管理员身份（默认拒绝）。
+// 飞牛统一网关会注入 X-Trim-Isadmin: true|1；缺头或 false 一律拒绝。
+// 例外：本地调试（VWB_LISTEN 设为 TCP 监听）或显式设置环境变量 VWB_AUTH_LAX=1。
+func isAdminReq(r *http.Request) bool {
+	h := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Trim-Isadmin")))
+	if h == "true" || h == "1" {
+		return true
+	}
+	if h != "" {
+		return false // 显式 false / 其它值
+	}
+	return listenAddr != "" || os.Getenv("VWB_AUTH_LAX") == "1"
+}
+
 func route(w http.ResponseWriter, r *http.Request) {
-	// 仅允许管理员（网关会带 X-Trim-Isadmin）；无该头时为本地调试放行
-	if h := r.Header.Get("X-Trim-Isadmin"); h != "" && h != "true" && h != "1" {
+	if !isAdminReq(r) {
 		writeJSON(w, 403, map[string]string{"error": "仅管理员可访问"})
 		return
 	}

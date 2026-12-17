@@ -171,6 +171,9 @@ func snapshotDB(ctx context.Context, cfg Config, workDir string) (string, error)
 		return "", fmt.Errorf("容器 %s 未在运行", cfg.Container)
 	}
 
+	// 先清掉容器内残留的旧快照（异常中断/手动探测留下的 db_*.sqlite3，超过 2 小时）
+	cleanupStaleContainerBackups(ctx, cfg)
+
 	// 记录执行前容器内 data 目录已有的 db_*.sqlite3，用于识别本次产物
 	before := listContainerBackups(ctx, cfg)
 
@@ -236,6 +239,24 @@ func listContainerBackups(ctx context.Context, cfg Config) map[string]bool {
 		}
 	}
 	return res
+}
+
+// cleanupStaleContainerBackups 清理容器 data 目录中超过 2 小时的 db_*.sqlite3。
+// 这些是 Vaultwarden backup 的中间产物：正常路径会在 docker cp 后删除，
+// 但进程被 kill 或历史探测会留下完整的密码库副本，不应长期躺在数据目录里。
+func cleanupStaleContainerBackups(ctx context.Context, cfg Config) {
+	dir := filepath.Clean(cfg.ContainerDataDir)
+	// 只接受简单绝对路径，避免拼进 sh -c 时注入
+	if !regexp.MustCompile(`^/[A-Za-z0-9_./-]+$`).MatchString(dir) || strings.Contains(dir, "..") {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := execCmd(cctx, "docker", "exec", cfg.Container, "sh", "-c",
+		fmt.Sprintf("find %s -maxdepth 1 -type f -name 'db_*.sqlite3' -mmin +120 -print -delete 2>/dev/null", dir))
+	if err == nil && strings.TrimSpace(out) != "" {
+		logInfo("已清理容器内残留的旧快照: " + strings.Join(strings.Fields(strings.TrimSpace(out)), ", "))
+	}
 }
 
 func cleanupContainerBackup(cfg Config, base string) {

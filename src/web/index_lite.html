@@ -263,7 +263,10 @@ function esc(s) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+let refreshing = false;
 async function refresh() {
+  if (refreshing) return; // 单飞：上一次还没回来时不再叠请求
+  refreshing = true;
   try {
     const d = await api('/api/overview');
     data = d;
@@ -272,6 +275,8 @@ async function refresh() {
   } catch (e) {
     const b = $('banner');
     b.innerHTML = '<div class="banner err">无法连接服务：' + esc(e.message) + '</div>';
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -476,7 +481,8 @@ async function loadLogs() {
 }
 
 refresh();
-timer = setInterval(refresh, 4000);
+timer = setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>

@@ -78,6 +78,7 @@ func RunBackup() (res map[string]interface{}, err error) {
 		cfg.LastStatus = "failed"
 		cfg.LastMessage = msg
 		_ = saveConfig(cfg)
+		go notifyFailure(cfg, msg)
 		return nil, fmt.Errorf("%s", msg)
 	}
 

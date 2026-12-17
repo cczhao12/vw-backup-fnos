@@ -172,6 +172,9 @@ input:focus,select:focus{outline:2px solid rgba(37,99,235,.45);outline-offset:-1
       <div class="f hidden" id="rowWeek"><label>星期几</label><select id="cWeekDay"><option value="1">周一</option><option value="2">周二</option><option value="3">周三</option><option value="4">周四</option><option value="5">周五</option><option value="6">周六</option><option value="7">周日</option></select></div>
       <div class="f hidden" id="rowMonth"><label>每月几号（1-31，超过当月天数按当月最后一天）</label><input type="number" id="cMonthDay" min="1" max="31"></div>
     </div>
+    <div class="fields">
+      <div class="f" style="grid-column:1/-1"><label>失败通知 Bark URL（可选，留空不通知）</label><input type="text" id="cBark" placeholder="例如 https://api.day.app/你的key"></div>
+    </div>
     <div class="actions">
       <button class="pri" id="btnSave">保存配置</button>
       <button id="btnTest">测试连接</button>
@@ -279,7 +282,10 @@ function esc(s) {
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+let refreshing = false;
 async function refresh() {
+  if (refreshing) return; // 单飞：上一次还没回来时不再叠请求
+  refreshing = true;
   try {
     const d = await api('/api/overview');
     data = d;
@@ -288,6 +294,8 @@ async function refresh() {
   } catch (e) {
     const b = $('banner');
     b.innerHTML = '<div class="banner err">无法连接服务：' + esc(e.message) + '</div>';
+  } finally {
+    refreshing = false;
   }
 }
 
@@ -357,6 +365,7 @@ function render(d) {
     $('cSk').value = '';
     $('cSk').placeholder = c.secretAccessKey ? '已保存（留空不修改）' : '请输入 Secret';
     $('cEndpoint').value = c.endpoint || '';
+    $('cBark').value = c.barkURL || '';
     $('cKeepLocal').value = c.keepLocal || 30;
     $('cKeepRemote').value = c.keepRemote || 30;
     $('cLocalDir').value = c.localDir || '';
@@ -430,6 +439,7 @@ $('btnSave').onclick = async () => {
     accessKeyId: $('cAk').value.trim(),
     secretAccessKey: $('cSk').value.trim(),
     endpoint: $('cEndpoint').value.trim(),
+    barkURL: $('cBark').value.trim(),
     keepLocal: Number($('cKeepLocal').value) || 30,
     keepRemote: Number($('cKeepRemote').value) || 30,
     localDir: $('cLocalDir').value.trim(),
@@ -541,7 +551,8 @@ async function loadLogs() {
 }
 
 refresh();
-timer = setInterval(refresh, 4000);
+timer = setInterval(() => { if (!document.hidden) refresh(); }, 4000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 </script>
 </body>
 </html>
