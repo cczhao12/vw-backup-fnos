@@ -32,10 +32,12 @@ start_app() {
   if is_running; then
     return 0
   fi
-  if [ ! -x "$BIN" ]; then
+  if [ ! -f "$BIN" ]; then
     echo "找不到可执行文件：$BIN" > "${TRIM_TEMP_LOGFILE:-/dev/stderr}"
     return 1
   fi
+  # 某些打包/解包路径可能丢失可执行位，启动前补一下
+  [ -x "$BIN" ] || chmod +x "$BIN" 2>/dev/null || true
   rm -f "$SOCK" "$PIDFILE"
   echo "=== $(date '+%F %T') start ===" >> "$SVC_LOG"
   nohup "$BIN" >> "$SVC_LOG" 2>&1 &
