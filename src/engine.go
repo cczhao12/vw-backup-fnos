@@ -106,7 +106,8 @@ func RunBackup() (res map[string]interface{}, err error) {
 	state.set("打包", 60)
 	outName := "vw-" + stamp() + ".tar.gz.enc"
 	outFile := filepath.Join(outDir, outName)
-	tarFile := filepath.Join(workDir, "payload.tar.gz")
+	// 注意：tar 输出必须放在 workDir 之外，否则会把自己（正在增长的文件）打进包内
+	tarFile := filepath.Join(outDir, "payload.tar.gz")
 	if err := tarGzDir(workDir, tarFile); err != nil {
 		return fail("打包失败: " + err.Error())
 	}

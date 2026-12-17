@@ -291,9 +291,16 @@ func tarGzDir(srcDir, outFile string) error {
 	tw := tar.NewWriter(gw)
 	defer tw.Close()
 
+	// 输出文件若位于 srcDir 内，必须跳过它自身：否则会一边写 tar 一边把它当输入读，
+	// 头部 size 与实际内容不符，触发 archive/tar: write too long
+	outInfo, _ := f.Stat()
+
 	return filepath.Walk(srcDir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
+		}
+		if outInfo != nil && os.SameFile(outInfo, info) {
+			return nil
 		}
 		rel, err := filepath.Rel(srcDir, p)
 		if err != nil {
