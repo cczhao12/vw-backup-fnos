@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
 	"strings"
+	"time"
 )
 
 func writeJSON(w http.ResponseWriter, code int, v interface{}) {
@@ -72,7 +75,7 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 			"running":     running,
 			"step":        step,
 			"pct":         pct,
-			"local":       listLocal(),
+			"local":       listLocal(cfg),
 			"remote":      remote,
 			"remoteError": errStr(rerr),
 			"tools":       checkTools(),
@@ -133,6 +136,25 @@ func handleAPI(w http.ResponseWriter, r *http.Request, p string) {
 		}
 		writeJSON(w, 200, res)
 
+	case "/api/test":
+		if r.Method != http.MethodPost {
+			writeJSON(w, 405, map[string]string{"error": "方法不允许"})
+			return
+		}
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "请求格式错误"})
+			return
+		}
+		cur := loadConfig()
+		applyConfigPatch(&cur, body)
+		res, err := testR2(cur)
+		if err != nil {
+			writeJSON(w, 400, map[string]interface{}{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, res)
+
 	case "/api/logs":
 		writeJSON(w, 200, map[string]interface{}{"lines": tailLogs(300)})
 
@@ -182,6 +204,9 @@ func applyConfigPatch(c *Config, b map[string]interface{}) {
 	if v, ok := str("endpoint"); ok {
 		c.Endpoint = v
 	}
+	if v, ok := str("localDir"); ok {
+		c.LocalDir = v
+	}
 	if v, ok := str("scheduleTime"); ok && len(v) == 5 && v[2] == ':' {
 		c.ScheduleTime = v
 	}
@@ -206,4 +231,32 @@ func errStr(err error) string {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// testR2 测试 R2 连接并确保桶存在
+func testR2(c Config) (map[string]interface{}, error) {
+	if strings.TrimSpace(c.AccessKeyID) == "" || strings.TrimSpace(c.SecretAccessKey) == "" {
+		return nil, fmt.Errorf("请先填写 Access Key ID 与 Secret Access Key")
+	}
+	if err := writeRcloneConfig(c); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	remote := c.Remote
+	if remote == "" {
+		remote = "r2"
+	}
+	out, err := execCmd(ctx, "rclone", rcloneArgs(c, "lsd", remote+":")...)
+	if err != nil {
+		return nil, fmt.Errorf("连接失败：%s", strings.TrimSpace(out))
+	}
+	if !strings.Contains(out, c.Bucket) {
+		// 桶不存在则尝试创建
+		mk, merr := execCmd(ctx, "rclone", rcloneArgs(c, "mkdir", remote+":"+c.Bucket)...)
+		if merr != nil {
+			return nil, fmt.Errorf("桶 %s 不存在且创建失败：%s", c.Bucket, strings.TrimSpace(mk))
+		}
+	}
+	return map[string]interface{}{"ok": true, "buckets": strings.TrimSpace(out), "bucket": c.Bucket}, nil
 }

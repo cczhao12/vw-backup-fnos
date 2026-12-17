@@ -23,6 +23,9 @@ type Config struct {
 	KeepLocal  int `json:"keepLocal"`
 	KeepRemote int `json:"keepRemote"`
 
+	// LocalDir 本地备份目录；留空表示默认 $TRIM_PKGVAR/backups
+	LocalDir string `json:"localDir"`
+
 	ScheduleEnabled bool   `json:"scheduleEnabled"`
 	ScheduleTime    string `json:"scheduleTime"`
 
@@ -111,3 +114,13 @@ func ensureDirs() {
 		_ = os.MkdirAll(d, 0o700)
 	}
 }
+
+// localDirPath 返回本地备份目录：配置了 localDir 就用它，否则用默认的 $VAR/backups
+func localDirPath(c Config) string {
+	d := strings.TrimSpace(c.LocalDir)
+	if d == "" {
+		return backupDir
+	}
+	return filepath.Clean(d)
+}
+

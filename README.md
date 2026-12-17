@@ -9,6 +9,8 @@
 - 一致性快照：调用 Vaultwarden 内置 `/vaultwarden backup`（SQLite 在线备份 API）
 - 加密打包：tar.gz → AES-256-CBC（PBKDF2 20 万次），与既有脚本产出的备份包互相兼容
 - 上传 R2：rclone（应用自己管理一份 rclone 配置，不碰系统文件）
+- **本地目录可配置**：除了 R2，还能把备份写到指定本地目录（例如 `/vol1/1000/backup/vw`），方便再用飞牛自带备份二次备份到百度网盘
+- **测试连接**：界面上点一下即可校验 R2 凭据、自动建桶
 - 图形界面：状态灯、备份清单、恢复演练、配置、日志
 - 定时：内置定时器（不用系统 cron）
 - 入口：走飞牛统一网关（Unix Socket，不开端口）
@@ -63,7 +65,8 @@ appcenter-cli install-fpk vwbackup.fpk
    - 容器名：`vaultwarden`
    - 容器内数据目录：`/data`
    - R2 桶名、Account ID、Access Key ID、Secret Access Key
-3. 保存 → 点「立即备份」跑一次
+   - 本地备份目录（可选）：例如 `/vol1/1000/backup/vw`，留空用 `var/backups`
+3. 点「测试连接」（会自动建桶）→ 保存 → 点「立即备份」跑一次
 4. 备份列表里点「恢复演练」，确认条目数正确
 5. 点「查看加密口令」，**抄下来离线保存**
 

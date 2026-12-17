@@ -137,6 +137,10 @@ select{width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:
       <div><label>云端保留天数</label><input type="number" id="cKeepRemote" min="1"></div>
     </div>
     <div class="row">
+      <div><label>本地备份目录（留空用默认 <code>var/backups</code>）</label><input type="text" id="cLocalDir" placeholder="例如 /vol1/1000/backup/vw"></div>
+      <div></div>
+    </div>
+    <div class="row">
       <div><label>每日备份时间</label><input type="time" id="cTime"></div>
       <div><label>定时备份</label>
         <select id="cSched"><option value="1">启用</option><option value="0">停用</option></select>
@@ -144,6 +148,7 @@ select{width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:
     </div>
     <div class="flex" style="margin-top:4px">
       <button class="pri" id="btnSave">保存配置</button>
+      <button id="btnTest">测试连接</button>
       <span class="muted" id="saveMsg"></span>
     </div>
   </div>
@@ -292,6 +297,7 @@ function render(d) {
     $('cEndpoint').value = c.endpoint || '';
     $('cKeepLocal').value = c.keepLocal || 30;
     $('cKeepRemote').value = c.keepRemote || 90;
+    $('cLocalDir').value = c.localDir || '';
     $('cTime').value = c.scheduleTime || '03:00';
     $('cSched').value = c.scheduleEnabled ? '1' : '0';
   }
@@ -355,6 +361,7 @@ $('btnSave').onclick = async () => {
     endpoint: $('cEndpoint').value.trim(),
     keepLocal: Number($('cKeepLocal').value) || 30,
     keepRemote: Number($('cKeepRemote').value) || 90,
+    localDir: $('cLocalDir').value.trim(),
     scheduleTime: $('cTime').value || '03:00',
     scheduleEnabled: $('cSched').value === '1',
   };
@@ -364,6 +371,29 @@ $('btnSave').onclick = async () => {
     $('saveMsg').style.color = 'var(--ok)';
     setTimeout(() => { $('saveMsg').textContent = ''; }, 2500);
     refresh();
+  } catch (e) {
+    $('saveMsg').textContent = e.message;
+    $('saveMsg').style.color = 'var(--err)';
+  }
+};
+
+$('btnTest').onclick = async () => {
+  const body = {
+    container: $('cContainer').value.trim(),
+    containerDataDir: $('cDataDir').value.trim(),
+    remote: $('cRemote').value.trim(),
+    bucket: $('cBucket').value.trim(),
+    accountId: $('cAccount').value.trim(),
+    accessKeyId: $('cAk').value.trim(),
+    secretAccessKey: $('cSk').value.trim(),
+    endpoint: $('cEndpoint').value.trim(),
+  };
+  $('saveMsg').textContent = '测试中…';
+  $('saveMsg').style.color = 'var(--muted)';
+  try {
+    const r = await post('/api/test', body);
+    $('saveMsg').textContent = '连接成功，桶 ' + r.bucket + ' 可用';
+    $('saveMsg').style.color = 'var(--ok)';
   } catch (e) {
     $('saveMsg').textContent = e.message;
     $('saveMsg').style.color = 'var(--err)';

@@ -42,8 +42,8 @@ type LocalFile struct {
 	MTime string `json:"mtime"`
 }
 
-func listLocal() []LocalFile {
-	ents, err := os.ReadDir(backupDir)
+func listLocal(cfg Config) []LocalFile {
+	ents, err := os.ReadDir(localDirPath(cfg))
 	if err != nil {
 		return nil
 	}
@@ -172,10 +172,11 @@ func RunBackup() (res map[string]interface{}, err error) {
 		return fail(fmt.Sprintf("上传校验失败：本地 %d 字节，远端 %d 字节", bytes, sz.Bytes))
 	}
 
-	// 8. 本地留副本
-	if err := os.MkdirAll(backupDir, 0o700); err == nil {
+	// 8. 本地留副本（目录可配置；用于再接一层飞牛备份→百度网盘）
+	lDir := localDirPath(cfg)
+	if err := os.MkdirAll(lDir, 0o755); err == nil {
 		src, e1 := os.Open(outFile)
-		dst, e2 := os.Create(filepath.Join(backupDir, outName))
+		dst, e2 := os.Create(filepath.Join(lDir, outName))
 		if e1 == nil && e2 == nil {
 			_, _ = dst.ReadFrom(src)
 		}
@@ -190,7 +191,7 @@ func RunBackup() (res map[string]interface{}, err error) {
 	// 9. 清理旧备份
 	state.set("清理旧备份", 97)
 	_, _ = execCmd(ctx, "rclone", rcloneArgs(cfg, "delete", target, "--min-age", fmt.Sprintf("%dd", cfg.KeepRemote), "--include", "vw-*.tar.gz.enc")...)
-	pruneLocal(cfg.KeepLocal)
+	pruneLocal(cfg, cfg.KeepLocal)
 
 	logInfo("===== 备份成功 =====")
 	cfg.LastRunAt = time.Now().Format(time.RFC3339)
@@ -209,17 +210,17 @@ func RunBackup() (res map[string]interface{}, err error) {
 	}, nil
 }
 
-func pruneLocal(keep int) {
+func pruneLocal(cfg Config, keep int) {
 	if keep <= 0 {
 		return
 	}
-	files := listLocal()
+	files := listLocal(cfg)
 	if len(files) <= keep {
 		return
 	}
 	// listLocal 已按时间倒序
 	for _, f := range files[keep:] {
-		_ = os.Remove(filepath.Join(backupDir, f.Name))
+		_ = os.Remove(filepath.Join(localDirPath(cfg), f.Name))
 	}
 }
 
