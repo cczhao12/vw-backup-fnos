@@ -1,5 +1,5 @@
 appname=vwbackup
-version=1.2.1
+version=1.2.2
 display_name=Vaultwarden 备份
 desc=把 Vaultwarden 密码库加密备份到 Cloudflare R2（可选本地目录），带状态查看与恢复演练。
 maintainer=cczhao12

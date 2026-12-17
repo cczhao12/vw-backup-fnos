@@ -111,7 +111,7 @@ select{width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:
     </table></div>
   </div>
 
-  <div class="card">
+  <div class="card" id="cfgCard">
     <h2>配置</h2>
     <div class="row">
       <div><label>Vaultwarden 容器名</label><input type="text" id="cContainer"></div>
@@ -210,6 +210,20 @@ const post = (p, body) => fetch(base + p, {
 });
 
 let data = null;
+// 未保存的配置编辑：用户一改表单就置脏，轮询刷新期间不再回填覆盖（否则填到一半就被冲掉）
+let cfgDirty = false;
+function markCfgDirty() {
+  if (cfgDirty) return;
+  cfgDirty = true;
+  const m = $('saveMsg');
+  if (m && !m.textContent) { m.textContent = '有未保存的修改'; m.style.color = 'var(--muted)'; }
+}
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.closest && e.target.closest('#cfgCard')) markCfgDirty();
+}, true);
+document.addEventListener('change', (e) => {
+  if (e.target && e.target.closest && e.target.closest('#cfgCard')) markCfgDirty();
+}, true);
 let timer = null;
 
 function fmtBytes(n) {
@@ -309,7 +323,7 @@ function render(d) {
 
   // 配置回填（用户正在输入时不覆盖）
   const ae = document.activeElement ? document.activeElement.tagName : '';
-  if (ae !== 'INPUT' && ae !== 'SELECT') {
+  if (!cfgDirty && ae !== 'INPUT' && ae !== 'SELECT') {
     $('cContainer').value = c.container || '';
     $('cDataDir').value = c.containerDataDir || '';
     $('cKeepLocal').value = c.keepLocal || 30;
@@ -380,6 +394,7 @@ $('btnSave').onclick = async () => {
   };
   try {
     await post('/api/config', body);
+    cfgDirty = false;
     $('saveMsg').textContent = '已保存';
     $('saveMsg').style.color = 'var(--ok)';
     setTimeout(() => { $('saveMsg').textContent = ''; }, 2500);
