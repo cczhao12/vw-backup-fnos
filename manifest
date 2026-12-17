@@ -1,0 +1,13 @@
+appname=vwbackup
+version=1.0.0
+display_name=Vaultwarden 备份
+desc=把 Vaultwarden 密码库加密备份到 Cloudflare R2，带状态查看与恢复演练。
+maintainer=cczhao12
+maintainer_url=https://github.com/cczhao12
+source=thirdparty
+platform=x86
+os_min_version=1.2.0
+desktop_uidir=ui
+desktop_applaunchname=vwbackup.main
+ctl_stop=true
+checkport=false

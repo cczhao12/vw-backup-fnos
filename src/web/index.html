@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vaultwarden 备份</title>
+<style>
+:root{
+  --bg:#f6f7f9; --card:#fff; --border:#e4e7ec; --text:#1a1d21; --muted:#6b7280;
+  --pri:#2563eb; --pri-h:#1d4ed8; --ok:#16a34a; --ok-bg:#f0fdf4;
+  --warn:#d97706; --warn-bg:#fffbeb; --err:#dc2626; --err-bg:#fef2f2;
+  --radius:10px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;}
+.wrap{max-width:1000px;margin:0 auto;padding:22px 18px 60px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px}
+h1{font-size:18px;font-weight:600;margin:0;display:flex;align-items:center;gap:9px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+.dot.ok{background:var(--ok)}
+.dot.err{background:var(--err)}
+.dot.run{background:var(--pri);animation:pulse 1.2s infinite}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;margin-bottom:16px}
+.card h2{font-size:14px;font-weight:600;margin:0 0 14px;display:flex;align-items:center;gap:8px}
+.tag{font-size:11px;font-weight:400;color:var(--muted);background:var(--bg);
+  padding:2px 8px;border-radius:20px;border:1px solid var(--border)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.stat{background:var(--bg);border-radius:8px;padding:12px 14px}
+.stat .k{font-size:12px;color:var(--muted);margin-bottom:4px}
+.stat .v{font-size:15px;font-weight:600;word-break:break-all}
+.stat .v.sm{font-size:13px;font-weight:500}
+.banner{border-radius:var(--radius);padding:12px 15px;margin-bottom:14px;font-size:13px}
+.banner.ok{background:var(--ok-bg);border:1px solid #bbf7d0;color:#14532d}
+.banner.warn{background:var(--warn-bg);border:1px solid #fde68a;color:#78350f}
+.banner.err{background:var(--err-bg);border:1px solid #fecaca;color:#7f1d1d}
+button{font:inherit;cursor:pointer;border-radius:8px;border:1px solid var(--border);
+  background:var(--card);color:var(--text);padding:8px 15px;transition:.15s}
+button:hover:not(:disabled){background:var(--bg)}
+button:disabled{opacity:.5;cursor:not-allowed}
+button.pri{background:var(--pri);border-color:var(--pri);color:#fff}
+button.pri:hover:not(:disabled){background:var(--pri-h)}
+button.sm{padding:5px 11px;font-size:12px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:500;color:var(--muted);font-size:12px;padding:8px 10px;border-bottom:1px solid var(--border)}
+td{padding:9px 10px;border-bottom:1px solid var(--border)}
+tr:last-child td{border-bottom:none}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+input[type=text],input[type=password],input[type=number],input[type=time]{
+  width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:8px;
+  font:inherit;background:var(--card);color:var(--text)}
+input:focus{outline:2px solid var(--pri);outline-offset:-1px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}
+@media(max-width:620px){.row{grid-template-columns:1fr}}
+.logbox{background:#1a1d21;color:#d1d5db;border-radius:8px;padding:12px;
+  font-family:ui-monospace,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.7;
+  max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all}
+.logbox .e{color:#fca5a5}.logbox .w{color:#fcd34d}
+.progress{height:5px;background:var(--border);border-radius:3px;overflow:hidden;margin-top:10px}
+.progress>div{height:100%;background:var(--pri);width:0;transition:width .4s}
+.hidden{display:none!important}
+.muted{color:var(--muted);font-size:12.5px}
+.pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;
+  border:1px solid var(--border);background:var(--bg);color:var(--muted);cursor:pointer}
+.pill.on{background:var(--ok-bg);border-color:#bbf7d0;color:#15803d}
+.flex{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.right{margin-left:auto}
+select{width:100%;padding:8px 11px;border:1px solid var(--border);border-radius:8px;font:inherit;
+  background:var(--card);color:var(--text)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1><span class="dot" id="dot"></span> Vaultwarden 备份</h1>
+    <div class="flex">
+      <button class="sm" id="btnRefresh">刷新</button>
+    </div>
+  </header>
+
+  <div id="banner"></div>
+
+  <div class="card">
+    <h2>运行状态 <span class="tag" id="tagRun"></span></h2>
+    <div class="grid">
+      <div class="stat"><div class="k">上次备份</div><div class="v sm" id="sLast">—</div></div>
+      <div class="stat"><div class="k">结果</div><div class="v sm" id="sResult">—</div></div>
+      <div class="stat"><div class="k">本地备份</div><div class="v" id="sLocal">0</div></div>
+      <div class="stat"><div class="k">云端备份</div><div class="v" id="sRemote">0</div></div>
+      <div class="stat"><div class="k">定时</div><div class="v sm" id="sSched">—</div></div>
+    </div>
+    <div id="runBox" class="hidden" style="margin-top:14px">
+      <div class="flex"><span class="muted" id="runStep">…</span><span class="right mono" id="runPct">0%</span></div>
+      <div class="progress"><div id="runBar"></div></div>
+    </div>
+    <div class="flex" style="margin-top:16px">
+      <button class="pri" id="btnBackup">立即备份</button>
+      <button id="btnPass">查看加密口令</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>备份列表</h2>
+    <div class="flex" style="margin-bottom:10px">
+      <span class="pill on" id="tabLocal">本地</span>
+      <span class="pill" id="tabRemote">云端 R2</span>
+      <span class="muted right" id="remoteHint"></span>
+    </div>
+    <div style="overflow:auto"><table>
+      <thead><tr><th>文件名</th><th>大小</th><th>时间</th><th style="text-align:right">操作</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4" class="muted">加载中…</td></tr></tbody>
+    </table></div>
+  </div>
+
+  <div class="card">
+    <h2>配置</h2>
+    <div class="row">
+      <div><label>Vaultwarden 容器名</label><input type="text" id="cContainer"></div>
+      <div><label>容器内数据目录</label><input type="text" id="cDataDir"></div>
+    </div>
+    <div class="row">
+      <div><label>rclone 远端名</label><input type="text" id="cRemote"></div>
+      <div><label>R2 桶名</label><input type="text" id="cBucket"></div>
+    </div>
+    <div class="row">
+      <div><label>Cloudflare Account ID</label><input type="text" id="cAccount"></div>
+      <div><label>R2 Access Key ID</label><input type="text" id="cAk"></div>
+    </div>
+    <div class="row">
+      <div><label>R2 Secret Access Key</label><input type="password" id="cSk" placeholder="留空表示不修改"></div>
+      <div><label>Endpoint（留空自动生成）</label><input type="text" id="cEndpoint"></div>
+    </div>
+    <div class="row">
+      <div><label>本地保留份数</label><input type="number" id="cKeepLocal" min="1"></div>
+      <div><label>云端保留天数</label><input type="number" id="cKeepRemote" min="1"></div>
+    </div>
+    <div class="row">
+      <div><label>每日备份时间</label><input type="time" id="cTime"></div>
+      <div><label>定时备份</label>
+        <select id="cSched"><option value="1">启用</option><option value="0">停用</option></select>
+      </div>
+    </div>
+    <div class="flex" style="margin-top:4px">
+      <button class="pri" id="btnSave">保存配置</button>
+      <span class="muted" id="saveMsg"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>环境检查</h2>
+    <div class="grid" id="tools"></div>
+  </div>
+
+  <div class="card">
+    <h2>运行日志 <span class="tag">最近 300 条</span></h2>
+    <div class="logbox" id="logs">加载中…</div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// 兼容网关前缀：页面可能在 /app/vwbackup 或 /app/vwbackup/ 下
+let base = location.pathname.replace(/\/+$/, '');
+if (base.endsWith('/index.html')) base = base.slice(0, -'/index.html'.length);
+const api = (p) => fetch(base + p, { credentials: 'same-origin' }).then(async (r) => {
+  const ct = r.headers.get('content-type') || '';
+  const d = ct.includes('json') ? await r.json() : {};
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+});
+const post = (p, body) => fetch(base + p, {
+  method: 'POST', credentials: 'same-origin',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body || {}),
+}).then(async (r) => {
+  const ct = r.headers.get('content-type') || '';
+  const d = ct.includes('json') ? await r.json() : {};
+  if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+});
+
+let curTab = 'local';
+let data = null;
+let timer = null;
+
+function fmtBytes(n) {
+  if (n === undefined || n === null) return '—';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+function fmtTime(s) {
+  if (!s) return '—';
+  const d = new Date(s);
+  if (isNaN(d)) return s;
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function ago(s) {
+  if (!s) return '';
+  const diff = Date.now() - new Date(s).getTime();
+  const h = Math.floor(diff / 3600000);
+  if (h < 1) return Math.max(0, Math.floor(diff / 60000)) + ' 分钟前';
+  if (h < 24) return h + ' 小时前';
+  return Math.floor(h / 24) + ' 天前';
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+async function refresh() {
+  try {
+    const d = await api('/api/overview');
+    data = d;
+    render(d);
+    loadLogs();
+  } catch (e) {
+    const b = $('banner');
+    b.innerHTML = '<div class="banner err">无法连接服务：' + esc(e.message) + '</div>';
+  }
+}
+
+function render(d) {
+  const c = d.config || {};
+  const dot = $('dot');
+  dot.className = 'dot';
+  if (d.running) dot.classList.add('run');
+  else if (c.lastStatus === 'success') dot.classList.add('ok');
+  else if (c.lastStatus === 'failed') dot.classList.add('err');
+
+  $('tagRun').textContent = d.running ? '运行中' : '空闲';
+  $('sLast').textContent = c.lastRunAt ? fmtTime(c.lastRunAt) + ' · ' + ago(c.lastRunAt) : '从未备份';
+  const r = $('sResult');
+  if (c.lastStatus === 'success') { r.textContent = '成功'; r.style.color = 'var(--ok)'; }
+  else if (c.lastStatus === 'failed') { r.textContent = '失败'; r.style.color = 'var(--err)'; }
+  else { r.textContent = '—'; r.style.color = ''; }
+  $('sLocal').textContent = (d.local || []).length;
+  $('sRemote').textContent = d.remoteError ? '读取失败' : (d.remote || []).length;
+  $('sSched').textContent = c.scheduleEnabled ? ('每天 ' + c.scheduleTime) : '已停用';
+
+  // 横幅
+  let html = '';
+  if (c.lastStatus === 'failed') {
+    html = '<div class="banner err"><b>上次备份失败</b>：' + esc(c.lastMessage || '未知原因') + '</div>';
+  } else if (!c.lastRunAt) {
+    html = '<div class="banner warn">还没有备份记录。先点「立即备份」跑一次，确认成功后再依赖定时任务。</div>';
+  } else {
+    const hours = (Date.now() - new Date(c.lastRunAt).getTime()) / 3600000;
+    if (hours > 48) {
+      html = '<div class="banner warn">距离上次成功备份已超过 ' + Math.floor(hours / 24) + ' 天，请检查定时任务是否正常。</div>';
+    } else if (d.hasCreds === false) {
+      html = '<div class="banner warn">还没有配置 R2 凭据，云端备份无法工作。请在下方「配置」中填写。</div>';
+    } else {
+      html = '<div class="banner ok">备份正常。' + esc(c.lastMessage || '') + '</div>';
+    }
+  }
+  if (d.remoteError && d.hasCreds) {
+    html += '<div class="banner warn">无法读取云端列表：' + esc(d.remoteError) + '</div>';
+  }
+  $('banner').innerHTML = html;
+
+  // 进度
+  if (d.running) {
+    $('runBox').classList.remove('hidden');
+    $('runStep').textContent = d.step || '处理中…';
+    $('runPct').textContent = (d.pct || 0) + '%';
+    $('runBar').style.width = (d.pct || 0) + '%';
+    $('btnBackup').disabled = true;
+  } else {
+    $('runBox').classList.add('hidden');
+    $('btnBackup').disabled = false;
+  }
+
+  // 文件表
+  renderFiles(d);
+
+  // 配置回填（用户正在输入时不覆盖）
+  const ae = document.activeElement ? document.activeElement.tagName : '';
+  if (ae !== 'INPUT' && ae !== 'SELECT') {
+    $('cContainer').value = c.container || '';
+    $('cDataDir').value = c.containerDataDir || '';
+    $('cRemote').value = c.remote || '';
+    $('cBucket').value = c.bucket || '';
+    $('cAccount').value = c.accountId || '';
+    $('cAk').value = c.accessKeyId || '';
+    $('cSk').value = '';
+    $('cSk').placeholder = c.secretAccessKey ? '已保存（留空不修改）' : '请输入 Secret';
+    $('cEndpoint').value = c.endpoint || '';
+    $('cKeepLocal').value = c.keepLocal || 30;
+    $('cKeepRemote').value = c.keepRemote || 90;
+    $('cTime').value = c.scheduleTime || '03:00';
+    $('cSched').value = c.scheduleEnabled ? '1' : '0';
+  }
+
+  // 工具
+  const t = d.tools || {};
+  $('tools').innerHTML = ['docker', 'openssl', 'rclone', 'python3', 'tar', 'sqlite3'].map((k) => {
+    const v = t[k] || {};
+    const ok = !!v.path;
+    return '<div class="stat"><div class="k">' + k + '</div>' +
+      '<div class="v sm" style="color:' + (ok ? 'var(--ok)' : 'var(--muted)') + '">' +
+      (ok ? '可用' : '未安装') + '</div>' +
+      '<div class="muted" style="font-size:11px;margin-top:3px;word-break:break-all">' +
+      esc((v.version || '').slice(0, 60)) + '</div></div>';
+  }).join('');
+}
+
+function renderFiles(d) {
+  $('tabLocal').className = 'pill' + (curTab === 'local' ? ' on' : '');
+  $('tabRemote').className = 'pill' + (curTab === 'remote' ? ' on' : '');
+  $('remoteHint').textContent = curTab === 'remote' && d.remoteError ? '读取失败：' + d.remoteError : '';
+  const rows = curTab === 'local' ? (d.local || []) : (d.remote || []);
+  const tb = $('rows');
+  if (!rows.length) {
+    tb.innerHTML = '<tr><td colspan="4" class="muted">暂无备份</td></tr>';
+    return;
+  }
+  tb.innerHTML = rows.map((f) => '<tr>' +
+    '<td class="mono">' + esc(f.name) + '</td>' +
+    '<td class="mono">' + fmtBytes(f.bytes) + '</td>' +
+    '<td class="muted">' + fmtTime(f.mtime) + '</td>' +
+    '<td style="text-align:right"><button class="sm" onclick="verify(\'' + esc(f.name) + '\')">恢复演练</button></td>' +
+    '</tr>').join('');
+}
+
+$('tabLocal').onclick = () => { curTab = 'local'; if (data) renderFiles(data); };
+$('tabRemote').onclick = () => { curTab = 'remote'; if (data) renderFiles(data); };
+
+$('btnRefresh').onclick = refresh;
+
+$('btnBackup').onclick = async () => {
+  $('btnBackup').disabled = true;
+  try {
+    await post('/api/backup');
+    setTimeout(refresh, 500);
+  } catch (e) {
+    alert('启动失败：' + e.message);
+    $('btnBackup').disabled = false;
+  }
+};
+
+$('btnSave').onclick = async () => {
+  const body = {
+    container: $('cContainer').value.trim(),
+    containerDataDir: $('cDataDir').value.trim(),
+    remote: $('cRemote').value.trim(),
+    bucket: $('cBucket').value.trim(),
+    accountId: $('cAccount').value.trim(),
+    accessKeyId: $('cAk').value.trim(),
+    secretAccessKey: $('cSk').value.trim(),
+    endpoint: $('cEndpoint').value.trim(),
+    keepLocal: Number($('cKeepLocal').value) || 30,
+    keepRemote: Number($('cKeepRemote').value) || 90,
+    scheduleTime: $('cTime').value || '03:00',
+    scheduleEnabled: $('cSched').value === '1',
+  };
+  try {
+    await post('/api/config', body);
+    $('saveMsg').textContent = '已保存';
+    $('saveMsg').style.color = 'var(--ok)';
+    setTimeout(() => { $('saveMsg').textContent = ''; }, 2500);
+    refresh();
+  } catch (e) {
+    $('saveMsg').textContent = e.message;
+    $('saveMsg').style.color = 'var(--err)';
+  }
+};
+
+$('btnPass').onclick = async () => {
+  if (!confirm('加密口令是解开所有备份的唯一钥匙。\n请准备好纸笔抄写并离线保存。\n\n继续？')) return;
+  try {
+    const d = await api('/api/passphrase');
+    prompt('请抄写并离线保存（丢失后所有备份永久无法恢复）：', d.passphrase);
+  } catch (e) {
+    alert('读取失败：' + e.message);
+  }
+};
+
+async function verify(name) {
+  if (!confirm('恢复演练：从云端下载并解密「' + name + '」，检查数据完整性。\n不会改动线上数据。\n\n开始？')) return;
+  try {
+    const r = await post('/api/verify', { name });
+    alert('演练结果\n\n' +
+      '完整性检查：' + (r.ok ? '通过' : '未通过 (' + r.integrity + ')') + '\n' +
+      '密码条目数：' + r.ciphers + '\n' +
+      '用户数：' + r.users + '\n' +
+      '包含附件：' + (r.attachments ? '是' : '否') + '\n\n' +
+      '条目数和你实际使用的一致，就说明备份可用。');
+  } catch (e) {
+    alert('演练失败：' + e.message);
+  } finally {
+    refresh();
+  }
+}
+
+async function loadLogs() {
+  try {
+    const d = await api('/api/logs');
+    const box = $('logs');
+    if (!d.lines || !d.lines.length) { box.textContent = '暂无日志'; return; }
+    box.innerHTML = d.lines.map((l) => {
+      const cls = l.includes('[ERROR]') ? 'e' : l.includes('[WARN]') ? 'w' : '';
+      return '<span class="' + cls + '">' + esc(l) + '</span>';
+    }).join('\n');
+  } catch (_) {}
+}
+
+refresh();
+timer = setInterval(refresh, 4000);
+</script>
+</body>
+</html>

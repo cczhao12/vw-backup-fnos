@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.PNG binary
+*.png binary
+app/bin/vwbackup binary

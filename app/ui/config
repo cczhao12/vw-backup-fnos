@@ -1,0 +1,14 @@
+{
+  ".url": {
+    "vwbackup.main": {
+      "title": "Vaultwarden 备份",
+      "icon": "images/icon_{0}.png",
+      "type": "iframe",
+      "protocol": "",
+      "gatewayPrefix": "/app/vwbackup",
+      "gatewaySocket": "vwbackup.sock",
+      "url": "/app/vwbackup",
+      "allUsers": true
+    }
+  }
+}
